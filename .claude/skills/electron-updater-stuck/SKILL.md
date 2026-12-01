@@ -58,9 +58,11 @@ Run these to confirm before recommending a fix:
    If owner is `root` (not the current user), this is the cause.
 
 3. **Optional — read a recent failure log** to be sure:
+
    ```
    cat ~/Library/Caches/<bundle>.ShipIt/ShipIt_stderr.log.<latest-N>
    ```
+
    Typical messages mention permission errors writing into `/Applications`.
 
 4. **Check for a pending ShipIt process and which user it runs as**:
