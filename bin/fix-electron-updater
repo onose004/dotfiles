@@ -17,8 +17,10 @@ Electron apps (Squirrel.Mac) on macOS.
 
 For each <AppName> (the name under /Applications, without ".app"):
   1. Warn if the app is currently running
-  2. chown /Applications/<AppName>.app back to the current user (uses sudo)
-  3. Delete pending updates from ~/Library/Caches/*.ShipIt/
+  2. Wait for a pending ShipIt installer to finish (a root ShipIt would
+     reinstall the app as root and undo step 3)
+  3. chown /Applications/<AppName>.app back to the current user (uses sudo)
+  4. Delete pending updates from ~/Library/Caches/*.ShipIt/
 
 Examples:
   fix-electron-updater Notion
@@ -26,7 +28,8 @@ Examples:
   fix-electron-updater Notion "Visual Studio Code"
 
 Notes:
-  - Quit the target apps before running (Cmd+Q, including menu-bar items).
+  - Quit the target apps before running (Cmd+Q, including menu-bar items),
+    and do not reopen them until this script is done.
   - The ShipIt cache directory name (e.g. "notion.id.ShipIt",
     "com.microsoft.VSCode.ShipIt") is auto-detected by app name.
 EOF
@@ -37,6 +40,22 @@ if [[ $# -eq 0 || "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   exit 0
 fi
 
+SHIPIT_TIMEOUT=120 # seconds
+
+plist_value() {
+  /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist"
+}
+
+# Match the full executable path: the process name can differ from the app
+# name (e.g. "Visual Studio Code" runs as "Code").
+app_running() {
+  ps -axo comm= | grep -Fx "$1" >/dev/null
+}
+
+shipit_running() {
+  pgrep -f "/ShipIt $1\.ShipIt " >/dev/null
+}
+
 for app in "$@"; do
   app_path="/Applications/${app}.app"
   echo "=== ${app} ==="
@@ -46,7 +65,10 @@ for app in "$@"; do
     continue
   fi
 
-  if pgrep -x "$app" >/dev/null 2>&1; then
+  app_exec="${app_path}/Contents/MacOS/$(plist_value "$app_path" CFBundleExecutable)"
+  bundle_id=$(plist_value "$app_path" CFBundleIdentifier)
+
+  if app_running "$app_exec"; then
     echo "  WARNING: '$app' looks like it is still running. Quit it first (Cmd+Q)."
     echo "  Continue anyway? (y/n)"
     read -r answer
@@ -54,6 +76,24 @@ for app in "$@"; do
       echo "  skipped."
       continue
     }
+  fi
+
+  if shipit_running "$bundle_id"; then
+    # ShipIt waits for the app to quit, so waiting here would never end.
+    if app_running "$app_exec"; then
+      echo "  skip: an update is pending and '$app' is still running. Quit it and retry."
+      continue
+    fi
+    echo "  waiting for the pending update to finish (do not reopen '$app')..."
+    waited=0
+    while shipit_running "$bundle_id" && ((waited < SHIPIT_TIMEOUT)); do
+      sleep 1
+      waited=$((waited + 1))
+    done
+    if shipit_running "$bundle_id"; then
+      echo "  skip: ShipIt is still running after ${SHIPIT_TIMEOUT}s."
+      continue
+    fi
   fi
 
   owner=$(stat -f '%Su' "$app_path")

@@ -27,6 +27,14 @@ the loop.
 The "helper tool" the dialog mentions is the privilege-escalation helper
 Squirrel wants to install to do the swap with elevated rights.
 
+Two things keep the loop going even after the user authenticates:
+
+- **Authenticating likely preserves the root ownership.** ShipIt then runs as
+  root, and the newly installed bundle is owned by root again, so the next
+  update prompts again.
+- **Reopening the app right after quitting aborts the install** with
+  `App Still Running Error` in the log.
+
 ## Diagnostic steps
 
 Run these to confirm before recommending a fix:
@@ -55,14 +63,26 @@ Run these to confirm before recommending a fix:
    ```
    Typical messages mention permission errors writing into `/Applications`.
 
+4. **Check for a pending ShipIt process and which user it runs as**:
+
+   ```
+   ps -axo pid,user,lstart,command | grep '[/]ShipIt '
+   ```
+
+   A `root` ShipIt waiting for the app to quit will install the update as
+   root. Let it finish **before** `chown`, or the fix is likely undone.
+
 ## Fix
 
 The user has a script at `~/dotfiles/bin/fix-electron-updater` that does the
 following for each given app name:
 
-1. Warn if the app is still running
-2. `sudo chown -R "$(whoami):staff" /Applications/<App>.app`
-3. Remove pending updates: `rm -rf ~/Library/Caches/<bundle>.ShipIt/update.* ~/Library/Caches/<bundle>.ShipIt/ShipItState.plist`
+1. Warn if the app is still running (matched by executable path, since the
+   process name can differ: VS Code runs as `Code`)
+2. Wait up to 120s for a pending ShipIt to finish; skip the app if it is still
+   running or ShipIt does not finish
+3. `sudo chown -R "$(whoami):staff" /Applications/<App>.app`
+4. Remove pending updates: `rm -rf ~/Library/Caches/<bundle>.ShipIt/update.* ~/Library/Caches/<bundle>.ShipIt/ShipItState.plist`
 
 Usage:
 
@@ -72,11 +92,19 @@ fix-electron-updater --help
 ```
 
 **Before running, ask the user to fully quit the target apps** (Cmd+Q,
-including any menu-bar/tray instances). Then propose the command — the
-script uses `sudo` so it will prompt for password.
+including any menu-bar/tray instances) and not to reopen them until the
+script is done. Then propose the command — the
+script uses `sudo` so it will prompt for password; have the user run it in a
+real terminal.
+
+Afterwards, verify with `stat -f '%Su:%Sg' /Applications/<App>.app`.
 
 ## Notes / caveats
 
+- If `chown` fails with `Operation not permitted`, allow the terminal under
+  System Settings → Privacy & Security → App Management and retry.
+- If the dialog appears again, tell the user to Cancel rather than
+  authenticate, and re-check ownership.
 - Deleting `ShipItState.plist` and `update.*` is safe. The updater will
   re-download on next launch. User settings live under
   `~/Library/Application Support/<App>/` and are untouched.
